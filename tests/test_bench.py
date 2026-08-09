@@ -289,6 +289,23 @@ class TestStatistics:
         b.add(CaseOutcome(case_id="x", detected=True))
         json.dumps(compare_arms(a, b).to_dict())
 
+    def test_clean_cases_dilute_the_rate_unless_filtered(self) -> None:
+        # Clean controls are concordant non-hits, so McNemar is unaffected — but folding
+        # them into the rate turns 2/2 into 2/4 and reads as a much worse reviewer.
+        a, b = ArmResult("diff_only"), ArmResult("context")
+        for case_id, detected in (("s1", True), ("s2", True)):
+            a.add(CaseOutcome(case_id=case_id, detected=detected))
+            b.add(CaseOutcome(case_id=case_id, detected=detected))
+        for case_id in ("c1", "c2"):
+            a.add(CaseOutcome(case_id=case_id, detected=False))
+            b.add(CaseOutcome(case_id=case_id, detected=False))
+
+        diluted = compare_arms(a, b)
+        assert diluted.a_rate == 0.5
+        scoped = compare_arms(a, b, case_ids={"s1", "s2"})
+        assert scoped.a_rate == 1.0
+        assert diluted.p_value == scoped.p_value  # the test itself is unaffected
+
     def test_comparison_only_uses_cases_both_arms_scored(self) -> None:
         # An arm that errored on a case must not be credited or penalised for it.
         a, b = ArmResult("a"), ArmResult("b")

@@ -130,8 +130,24 @@ def run(
         }
 
     if len(results) == 2:
-        comparison = compare_arms(results["diff_only"], results["context"])
+        seeded_ids = {c.case_id for c in corpus.seeded}
+        comparison = compare_arms(results["diff_only"], results["context"], case_ids=seeded_ids)
         report["ablation"] = comparison.to_dict()
+
+    # Per-case outcomes, so a headline number can be audited rather than trusted.
+    report["case_outcomes"] = {
+        name: {
+            cid: {
+                "detected": o.detected,
+                "findings": o.findings,
+                "operator": o.operator,
+                "citations": [o.citations_total, o.citations_resolvable],
+                "error": o.error,
+            }
+            for cid, o in arm.outcomes.items()
+        }
+        for name, arm in results.items()
+    }
 
     save_run(out / "report.json", report)
     _print_report(report)

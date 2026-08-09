@@ -171,9 +171,24 @@ class Comparison:
         }
 
 
-def compare_arms(a: ArmResult, b: ArmResult, metric: str = "recall") -> Comparison:
-    """Paired comparison over the cases both arms actually scored."""
+def compare_arms(
+    a: ArmResult,
+    b: ArmResult,
+    metric: str = "recall",
+    *,
+    case_ids: set[str] | None = None,
+) -> Comparison:
+    """Paired comparison over the cases both arms actually scored.
+
+    `case_ids` restricts the comparison to a population — in practice the seeded cases.
+    Without it the clean controls are folded in, where neither arm can "detect" anything;
+    those pairs are concordant so McNemar ignores them and the p-value is unchanged, but
+    the reported rates come out diluted (37/74 instead of 37/44) and read as a much worse
+    reviewer than the one that was measured.
+    """
     shared = sorted(set(a.outcomes) & set(b.outcomes))
+    if case_ids is not None:
+        shared = [case_id for case_id in shared if case_id in case_ids]
     only_a = only_b = 0
     a_hits = b_hits = 0
     for case_id in shared:

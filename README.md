@@ -15,6 +15,14 @@ what survives as inline GitHub comments with one-click suggested fixes.
 It comments. It never approves, never requests changes, and structurally cannot: there is
 no field in its output schema that could.
 
+**What the benchmark actually found**, on 44 seeded defects with a paired ablation: adding
+repository context did **not** improve detection recall (0.841 → 0.818, McNemar p = 1.0).
+What it changed was whether the reviewer's claims are true. The diff-only arm cited 3 code
+locations across the entire run and **all three were invented**; the context arm cited 80
+and 90% resolved against the symbol index. Both arms will tell you a change "breaks
+existing callers" — only one will tell you which, and be right. Details and the limits of
+that measurement are [below](#benchmark).
+
 ---
 
 ## Install
@@ -158,9 +166,68 @@ that care most.
 
 ## Benchmark
 
-<!-- BENCHMARK_TABLE -->
+44 seeded defects and 30 clean controls, across `pallets/click`, `psf/requests` and
+`sindresorhus/ky`. Model `mistral-small-latest`, three passes, both arms identical except
+for whether repository context was supplied.
 
-*(Populated by `python -m bench.cli run`; see `bench/runs/report.json`.)*
+| | diff-only | context-aware |
+|---|---|---|
+| **Seeded-bug recall** | **37/44 = 0.841** [0.706, 0.921] | **36/44 = 0.818** [0.680, 0.905] |
+| Clean diffs left alone | 18/30 (0.600) | 16/30 (0.533) |
+| Findings per clean diff | 0.70 | 0.73 |
+| **Citations that resolve** | **0/3 = 0.00** [0.00, 0.56] | **72/80 = 0.90** [0.81, 0.95] |
+| Median latency per PR | 3.9 s | 6.3 s |
+| Cost for the whole run | $0.046 | $0.072 |
+
+**Paired McNemar on recall: 3 cases caught only by diff-only, 2 only by context,
+p = 1.0. The difference is not significant, and the honest reading is that there is no
+recall difference to find here.**
+
+### The headline is not recall
+
+Context did **not** make the reviewer find more bugs. It made its claims checkable.
+
+The diff-only arm cited 3 locations across the whole run and **none of them existed** — the
+model knows a signature change breaks callers, so it names some, and they are invented. The
+context arm cited 80 locations and 90% resolved against the symbol index.
+
+That is the difference in practice. Both arms will tell you "this breaks existing callers".
+Only one will tell you *which*, and be right.
+
+This was visible before the benchmark ran, in a single fixture, and it is why grounding is
+measured separately: binary recall scores "breaks callers" and "breaks `svc/refunds.py:5`"
+identically, and would have reported that context contributes nothing at all.
+
+### Why recall did not move, and what that says about the benchmark
+
+Single-node mutations are, by construction, **locally visible**. A flipped `>`, an inverted
+`==`, a changed constant — all of them are right there in the diff, so there is nothing for
+repository context to add. The per-class table shows exactly that: every operator whose
+defect is self-contained scores at or near 1.00 in both arms.
+
+The two classes that moved are the two that need something outside the changed lines:
+
+| operator | diff-only | context |
+|---|---|---|
+| `remove_none_check` | 1/4 | **3/4** |
+| `remove_guard_clause` | 2/3 | 1/3 |
+| `change_numeric_literal` | 2/5 | 2/5 |
+
+At n=3 and n=4 these are anecdotes, not results, and they point in opposite directions.
+
+The real limitation is the corpus, and it is a limitation of *mutation testing as a method*
+rather than an oversight: a mutation edits one node in one file, so it can only ever
+produce a defect that a diff-only reviewer can see. Measuring whether context improves
+*detection* needs defects whose evidence is genuinely elsewhere — mutate a callee's
+contract and check whether the reviewer flags the caller. That is a different corpus
+builder, and it is the honest next step rather than a result being claimed here.
+
+`change_numeric_literal` at 0.40 in both arms is the other thing worth reading: a constant
+nudged from 100 to 101 is indistinguishable from an intentional tuning change without
+knowing what the constant means. Both arms are right to be unsure.
+
+*(Reproduce with `python -m bench.cli run`; full output including per-case outcomes in
+`bench/runs/full/report.json`.)*
 
 ### How it is measured
 
