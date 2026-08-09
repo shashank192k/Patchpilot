@@ -39,9 +39,10 @@ dev = [
 
 [project.scripts]
 patchpilot = "patchpilot.cli:app"
+patchpilot-bench = "bench.cli:app"
 
 [tool.setuptools.packages.find]
-include = ["patchpilot*"]
+include = ["patchpilot*", "bench*"]
 
 [tool.ruff]
 line-length = 110
@@ -56,6 +57,9 @@ python_version = "3.11"
 strict = true
 warn_unreachable = true
 ignore_missing_imports = true
+# Cloned benchmark corpora are other people's code. mypy does not read .gitignore, so
+# without this it typechecks every repo the benchmark ever downloaded.
+exclude = ["^bench/repos/", "^bench/runs/"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
