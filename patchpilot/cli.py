@@ -23,7 +23,7 @@ from patchpilot.llm.client import LLMRouter
 from patchpilot.logging import configure, get_logger
 from patchpilot.passes.library import CORRECTNESS
 from patchpilot.pipeline.schema import Finding
-from patchpilot.review import Reviewer
+from patchpilot.review import ContextBuilder, Reviewer
 from patchpilot.vcs.diff import parse_diff
 
 app = typer.Typer(add_completion=False, help="Context-aware AI code review for pull requests.")
@@ -87,6 +87,15 @@ def review_local(
     diff_file: Annotated[Path | None, typer.Option(help="Review this diff instead of running git")] = None,
     json_out: Annotated[Path | None, typer.Option(help="Write findings + telemetry here")] = None,
     dry_run: Annotated[bool, typer.Option(help="Parse and group only; make no LLM calls")] = False,
+    context: Annotated[
+        bool,
+        typer.Option(
+            help="Build repository context (AST + symbol index). --no-context is the ablation control."
+        ),
+    ] = True,
+    context_out: Annotated[
+        Path | None, typer.Option(help="Dump the assembled context bundle for inspection")
+    ] = None,
 ) -> None:
     """Review a local diff and print findings. Posts nothing."""
     settings = get_settings()
@@ -120,13 +129,19 @@ def review_local(
     reviewer = Reviewer(
         router,
         [CORRECTNESS],
+        context_builder=_make_context_builder(repo) if context else None,
         max_context_tokens=settings.max_context_tokens,
         max_files=settings.max_files_reviewed,
     )
     outcome = reviewer.review(diff)
 
+    if context_out is not None:
+        context_out.write_text(json.dumps(outcome.context_debug, indent=2), encoding="utf-8")
+        console.print(f"wrote context bundle to {context_out}")
+
     _print_findings(outcome.findings)
     console.print()
+    console.print(f"context: {'on' if context else 'OFF (ablation control)'}")
     console.print(f"funnel: {outcome.funnel} | anchoring: {outcome.anchor_counts}")
     console.print(f"timings: {outcome.timings} | usage: {router.usage.snapshot()}")
     for error in outcome.errors:
@@ -257,6 +272,27 @@ def review_pr(
             encoding="utf-8",
         )
         console.print(f"wrote {artifact}")
+
+
+def _make_context_builder(root: Path) -> ContextBuilder:
+    """Index the checkout and return a context builder over it.
+
+    Building the index is the expensive part of a cold run, so it is timed and logged:
+    "why did this review take 90 seconds" should be answerable from the log alone.
+    """
+    import time
+
+    from patchpilot.context.builder import RepoContextBuilder
+    from patchpilot.context.index import build_index
+
+    started = time.monotonic()
+    index = build_index(root)
+    elapsed = time.monotonic() - started
+    console.print(
+        f"indexed {index.file_count} file(s), {index.symbol_count} symbol(s), "
+        f"{index.reference_count} reference(s) in {elapsed:.1f}s"
+    )
+    return RepoContextBuilder(root=root, index=index)
 
 
 def _print_findings(findings: list[Finding]) -> None:
