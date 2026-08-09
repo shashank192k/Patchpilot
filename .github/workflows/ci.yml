@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint
+        run: python -m ruff check .
+
+      - name: Typecheck
+        run: python -m mypy patchpilot
+
+      # No API key, no network. Every LLM path is exercised through ScriptedLLM and every
+      # GitHub path through recorded fixtures — a gate that needs a secret is a gate that
+      # gets bypassed.
+      - name: Tests
+        run: python -m pytest -q -m "not network and not slow"

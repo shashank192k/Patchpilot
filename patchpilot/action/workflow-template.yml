@@ -1,0 +1,22 @@
+# Copy to .github/workflows/patchpilot.yml in the repository you want reviewed.
+#
+# The permissions block is the whole security posture: PatchPilot reads code and writes
+# comments, and can do nothing else. It cannot push, cannot approve, cannot merge.
+
+name: PatchPilot review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: shashank192k/patchpilot@v1
+        with:
+          llm-api-key: ${{ secrets.PATCHPILOT_LLM_KEY }}

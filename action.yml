@@ -1,0 +1,88 @@
+name: PatchPilot
+description: Context-aware AI code review that reads the whole repository, not just the diff.
+author: shashank192k
+
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  llm-api-key:
+    description: >-
+      API key for the review model. Free tiers work: Groq, Mistral and Gemini all have one.
+    required: true
+  model:
+    description: Primary review model, as provider:name.
+    required: false
+    default: "groq:openai/gpt-oss-120b"
+  fallback-models:
+    description: >-
+      Comma-separated failover chain, tried in order when the primary is rate-limited.
+      A CI job has no human to retry it, so a second provider is worth configuring.
+    required: false
+    default: "mistral:mistral-small-latest"
+  github-token:
+    description: Token used to read the diff and post the review.
+    required: false
+    default: ${{ github.token }}
+  max-comments:
+    description: Hard cap on comments posted to one PR. Precision over coverage.
+    required: false
+    default: "10"
+  min-confidence:
+    description: Findings below this confidence are suppressed.
+    required: false
+    default: "0.6"
+  post:
+    description: Set to false to run the review and log findings without posting.
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # The repository is needed for the context builder: enclosing symbols, the symbol
+    # index and convention mining all read files the diff only names. `fetch-depth: 0`
+    # is not required — only the head tree is read.
+    - name: Check out the pull request head
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ github.event.pull_request.head.repo.full_name }}
+        ref: ${{ github.event.pull_request.head.sha }}
+        persist-credentials: false
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install PatchPilot
+      shell: bash
+      run: python -m pip install --quiet "patchpilot @ git+https://github.com/${{ github.action_repository || 'shashank192k/patchpilot' }}@${{ github.action_ref || 'main' }}"
+
+    - name: Review
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GROQ_API_KEY: ${{ inputs.llm-api-key }}
+        MISTRAL_API_KEY: ${{ inputs.llm-api-key }}
+        GEMINI_API_KEY: ${{ inputs.llm-api-key }}
+        OPENROUTER_API_KEY: ${{ inputs.llm-api-key }}
+        PATCHPILOT_REVIEW_MODEL: ${{ inputs.model }}
+        PATCHPILOT_FALLBACK_MODELS: ${{ inputs.fallback-models }}
+        PATCHPILOT_MAX_COMMENTS_PER_PR: ${{ inputs.max-comments }}
+        PATCHPILOT_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        PATCHPILOT_LOG_JSON: "true"
+      run: |
+        patchpilot review-pr \
+          --artifact patchpilot-run.json \
+          ${{ inputs.post == 'true' && '--post' || '--no-post' }}
+
+    # Attached unconditionally: when a review is thin, the funnel in this file is the
+    # only thing that explains why.
+    - name: Upload run telemetry
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: patchpilot-run
+        path: patchpilot-run.json
+        if-no-files-found: ignore
