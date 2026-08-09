@@ -99,6 +99,11 @@ Rules that are checked mechanically — a finding that breaks one is discarded:
   cite the number of the first line shown after the removal. Deletions are changes: a
   guard clause, null check or error handler that this diff took away is exactly the kind
   of thing you are here to catch, and it will never appear as a `+` line.
+- `file`, `start_line` and `end_line` must point INSIDE THIS DIFF. When the consequence of
+  a change lands somewhere else in the repository, anchor the finding on the changed line
+  that causes it and put the affected locations in `citations` as `path/to/file.py:42`.
+  A finding anchored on a file this diff does not touch cannot be posted at all and is
+  discarded, so the observation is lost entirely.
 - `suggested_patch` must be the complete replacement for lines start_line..end_line,
   indented exactly as it will appear in the file. Use null unless the fix is mechanical
   and you are confident it compiles — a wrong suggestion is one click from being merged,

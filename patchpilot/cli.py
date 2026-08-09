@@ -21,7 +21,8 @@ from patchpilot import __version__
 from patchpilot.config import get_settings
 from patchpilot.llm.client import LLMRouter
 from patchpilot.logging import configure, get_logger
-from patchpilot.passes.library import CORRECTNESS
+from patchpilot.passes.base import PassSpec
+from patchpilot.passes.library import ALL_PASSES
 from patchpilot.pipeline.schema import Finding
 from patchpilot.review import ContextBuilder, Reviewer
 from patchpilot.vcs.diff import parse_diff
@@ -96,6 +97,9 @@ def review_local(
     context_out: Annotated[
         Path | None, typer.Option(help="Dump the assembled context bundle for inspection")
     ] = None,
+    passes: Annotated[
+        str, typer.Option(help="Comma-separated pass names, or 'all'")
+    ] = "all",
 ) -> None:
     """Review a local diff and print findings. Posts nothing."""
     settings = get_settings()
@@ -128,10 +132,13 @@ def review_local(
     )
     reviewer = Reviewer(
         router,
-        [CORRECTNESS],
+        _resolve_passes(passes),
         context_builder=_make_context_builder(repo) if context else None,
+        root=repo,
         max_context_tokens=settings.max_context_tokens,
         max_files=settings.max_files_reviewed,
+        min_confidence=settings.min_confidence,
+        max_comments=settings.max_comments_per_pr,
     )
     outcome = reviewer.review(diff)
 
@@ -143,6 +150,10 @@ def review_local(
     console.print()
     console.print(f"context: {'on' if context else 'OFF (ablation control)'}")
     console.print(f"funnel: {outcome.funnel} | anchoring: {outcome.anchor_counts}")
+    if outcome.lint_tools or outcome.lint_skipped:
+        console.print(f"linters run: {outcome.lint_tools or 'none'} | skipped: {outcome.lint_skipped}")
+    if outcome.withheld:
+        console.print(f"[yellow]{len(outcome.withheld)} finding(s) withheld by the comment budget[/]")
     console.print(f"timings: {outcome.timings} | usage: {router.usage.snapshot()}")
     for error in outcome.errors:
         console.print(f"[red]error:[/] {error}")
@@ -150,8 +161,11 @@ def review_local(
     if json_out is not None:
         payload = {
             "findings": [f.model_dump(mode="json") for f in outcome.findings],
+            "withheld": [f.model_dump(mode="json") for f in outcome.withheld],
             "funnel": outcome.funnel,
             "anchoring": outcome.anchor_counts,
+            "pipeline": outcome.pipeline_report,
+            "lint": {"tools_run": outcome.lint_tools, "skipped": outcome.lint_skipped},
             "timings": outcome.timings,
             "usage": router.usage.snapshot(),
             "errors": outcome.errors,
@@ -217,17 +231,21 @@ def review_pr(
         min_interval_s=settings.min_request_interval_s,
         max_cost_usd=settings.max_cost_per_pr_usd,
     )
+    # The Action checks the head revision out into the workspace, so the context builder,
+    # suggestion validation and the repo's own linters all have real files to read.
+    workspace = Path(os.environ.get("GITHUB_WORKSPACE", ".")).resolve()
     reviewer = Reviewer(
         router,
-        [CORRECTNESS],
+        ALL_PASSES,
+        context_builder=_make_context_builder(workspace) if workspace.is_dir() else None,
+        root=workspace if workspace.is_dir() else None,
         max_context_tokens=settings.max_context_tokens,
         max_files=settings.max_files_reviewed,
+        min_confidence=settings.min_confidence,
+        max_comments=settings.max_comments_per_pr,
     )
     outcome = reviewer.review(diff)
     _print_findings(outcome.findings)
-
-    posted = outcome.findings[: settings.max_comments_per_pr]
-    suppressed = len(outcome.findings) - len(posted)
 
     stats = {
         "files reviewed": len(diff.reviewable),
@@ -236,11 +254,17 @@ def review_pr(
         "latency": f"{outcome.timings.get('total_s', 0):.1f}s",
         "cost": f"${router.usage.snapshot()['cost_usd']:.4f}",
         "model": router.models[0],
+        "linters subtracted": ", ".join(outcome.lint_tools) or "none available",
     }
 
     if post:
         result = ReviewPoster(client).post(
-            info, diff, posted, suppressed=suppressed, stats=stats, force=force
+            info,
+            diff,
+            outcome.findings,
+            suppressed=outcome.suppressed_count,
+            stats=stats,
+            force=force,
         )
         if result.skipped_unchanged:
             console.print(f"[dim]{info.head_sha[:7]} already reviewed — nothing posted.[/]")
@@ -261,8 +285,12 @@ def review_pr(
                     "head_sha": info.head_sha,
                     "event": event_name,
                     "findings": [f.model_dump(mode="json") for f in outcome.findings],
+                    "withheld": [f.model_dump(mode="json") for f in outcome.withheld],
                     "funnel": outcome.funnel,
                     "anchoring": outcome.anchor_counts,
+                    "pipeline": outcome.pipeline_report,
+                    "lint": {"tools_run": outcome.lint_tools, "skipped": outcome.lint_skipped},
+                    "context_aware": outcome.context_aware,
                     "timings": outcome.timings,
                     "usage": router.usage.snapshot(),
                     "errors": outcome.errors,
@@ -272,6 +300,17 @@ def review_pr(
             encoding="utf-8",
         )
         console.print(f"wrote {artifact}")
+
+
+def _resolve_passes(names: str) -> list[PassSpec]:
+    if names.strip().lower() in {"all", ""}:
+        return ALL_PASSES
+    wanted = {n.strip().lower() for n in names.split(",") if n.strip()}
+    known = {spec.name: spec for spec in ALL_PASSES}
+    unknown = wanted - set(known)
+    if unknown:
+        raise typer.BadParameter(f"unknown pass(es): {sorted(unknown)}; known: {sorted(known)}")
+    return [known[name] for name in sorted(wanted)]
 
 
 def _make_context_builder(root: Path) -> ContextBuilder:

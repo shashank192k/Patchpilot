@@ -36,8 +36,12 @@ class Settings(BaseSettings):
     review_model: str = "groq:openai/gpt-oss-120b"
     fallback_models: str = "mistral:mistral-small-latest"
     request_timeout_s: float = 120.0
-    #: Free tiers meter per minute; pacing beats retrying into the same wall.
-    min_request_interval_s: float = 0.0
+    #: Free tiers meter per MINUTE, so five passes fired simultaneously trip the quota on
+    #: the first burst and then spend a minute backing off. Measured on Groq's free tier:
+    #: five concurrent passes produced a 429 on every one of them, ~90s of retry sleeps,
+    #: and one pass that exhausted its retries and lost its findings. Staggering the
+    #: requests costs a few seconds and avoids all of it.
+    min_request_interval_s: float = 0.6
 
     # --- budgets -------------------------------------------------------------
     #: Ceiling on assembled context per hunk-group, before the prompt scaffold.
