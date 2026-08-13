@@ -236,6 +236,26 @@ class GitHubClient:
             for c in self._paginate(url)
         ]
 
+    def list_reactions(self, ref: PullRequestRef, comment_id: int) -> dict[str, int]:
+        """Reaction counts on one review comment, by content name.
+
+        The only ground truth anyone gives us about whether a comment was worth making.
+        Returns an empty dict rather than raising when reactions are unavailable — losing
+        the feedback signal must not lose the run.
+        """
+        url = f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/pulls/comments/{comment_id}/reactions"
+        try:
+            response = self._request("GET", url)
+        except GitHubError as exc:
+            log.info("github.reactions_unavailable", comment=comment_id, error=str(exc)[:120])
+            return {}
+        counts: dict[str, int] = {}
+        for reaction in response.json():
+            content = str(reaction.get("content", ""))
+            if content:
+                counts[content] = counts.get(content, 0) + 1
+        return counts
+
     def list_issue_comments(self, ref: PullRequestRef) -> list[ExistingComment]:
         url = f"{API_ROOT}/repos/{ref.owner}/{ref.repo}/issues/{ref.number}/comments"
         return [

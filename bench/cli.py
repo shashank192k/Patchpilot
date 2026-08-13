@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from bench.corpus import DEFAULT_REPOS, build_corpus, save_corpus
+from bench.corpus import DEFAULT_REPOS, Corpus, build_corpus, save_corpus
 from bench.harness import ArmConfig, Harness, save_run
 from bench.score import (
     compare_arms,
@@ -188,6 +188,104 @@ def _print_report(report: dict[str, object]) -> None:
             f"McNemar p={ablation['mcnemar_p']:.4g} | "
             f"{'SIGNIFICANT' if ablation['significant_at_0.05'] else 'not significant'} at 0.05"
         )
+
+
+@app.command("crossfile")
+def crossfile(
+    workdir: Annotated[Path, typer.Option()] = Path("bench/repos"),
+    out: Annotated[Path, typer.Option()] = Path("bench/runs/crossfile"),
+    per_repo: Annotated[int, typer.Option(help="Cross-file cases per repository")] = 12,
+    model: Annotated[str, typer.Option()] = "mistral:mistral-small-latest",
+) -> None:
+    """The ablation the single-node corpus structurally could not run.
+
+    Every case drops a required argument from a call to a repo-local function. The changed
+    line is plausible read on its own — only the callee's signature, in another file,
+    shows it is wrong. This is the population where repository context should matter for
+    *detection* rather than only for grounding.
+    """
+    import random
+
+    from bench.corpus import clone
+    from bench.crossfile import build_cross_file_cases
+    from patchpilot.context.index import build_index
+
+    settings = get_settings()
+    configure(level=settings.log_level, json_output=settings.log_json)
+    settings.export_provider_keys()
+
+    rng = random.Random(20260809)
+    corpus = Corpus()
+    console.print("[bold]Building cross-file corpus[/]")
+    for spec in DEFAULT_REPOS:
+        try:
+            root = clone(spec, workdir)
+        except Exception as exc:  # a single unreachable repo must not lose the run
+            console.print(f"  [yellow]{spec.name}: clone failed ({str(exc)[:80]})[/]")
+            continue
+        index = build_index(root)
+        cases = build_cross_file_cases(spec, root, index, target=per_repo, rng=rng)
+        corpus.cases.extend(cases)
+        console.print(f"  {spec.name:10s} {len(cases):>3} cases")
+
+    if not corpus.cases:
+        console.print("[red]no cross-file cases found[/]")
+        raise typer.Exit(1)
+
+    out.mkdir(parents=True, exist_ok=True)
+    save_corpus(corpus, out / "corpus.json")
+    console.print(f"  [bold]{len(corpus.cases)} cases total[/]")
+
+    harness = Harness([model], BENCH_PASSES, min_interval_s=settings.min_request_interval_s)
+    results = {}
+    stats = {}
+    for config in (ArmConfig(name="diff_only", context=False), ArmConfig(name="context", context=True)):
+        console.print(f"\n[bold]Running arm: {config.name}[/]")
+        arm, arm_stats = harness.run_arm(corpus, config)
+        results[config.name] = arm
+        stats[config.name] = arm_stats
+        console.print(f"  detected {len(arm.detected_ids())}/{len(corpus.cases)}")
+
+    seeded_ids = {c.case_id for c in corpus.cases}
+    comparison = compare_arms(results["diff_only"], results["context"], case_ids=seeded_ids)
+    arm_report: dict[str, dict[str, Any]] = {
+        name: {
+            "detected": len(arm.detected_ids() & seeded_ids),
+            "n": len(seeded_ids),
+            "grounding": grounding_summary(arm),
+            "run": stats[name].to_dict(),
+        }
+        for name, arm in results.items()
+    }
+    report: dict[str, Any] = {
+        "population": "cross_file_dropped_argument",
+        "model": model,
+        "passes": [spec.name for spec in BENCH_PASSES],
+        "corpus": {"cases": len(corpus.cases), "repos": sorted({c.repo for c in corpus.cases})},
+        "arms": arm_report,
+        "ablation": comparison.to_dict(),
+        "case_outcomes": {
+            name: {cid: {"detected": o.detected, "findings": o.findings} for cid, o in arm.outcomes.items()}
+            for name, arm in results.items()
+        },
+    }
+    save_run(out / "report.json", report)
+
+    console.print()
+    console.print("[bold]Cross-file ablation (paired)[/]")
+    for name, data in arm_report.items():
+        low, high = wilson_interval(data["detected"], data["n"])
+        console.print(
+            f"  {name:10s} {data['detected']}/{data['n']} = "
+            f"{data['detected'] / data['n']:.3f}  95% CI [{low:.3f}, {high:.3f}]"
+        )
+    console.print(
+        f"  delta {comparison.delta * 100:+.1f}pp | discordant "
+        f"{{only_diff_only: {comparison.only_a}, only_context: {comparison.only_b}}} | "
+        f"McNemar p={comparison.p_value:.4g} | "
+        f"{'SIGNIFICANT' if comparison.significant else 'not significant'}"
+    )
+    console.print(f"\nwrote {out / 'report.json'}")
 
 
 @app.command("show")

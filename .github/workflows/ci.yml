@@ -23,10 +23,38 @@ jobs:
         run: python -m ruff check .
 
       - name: Typecheck
-        run: python -m mypy patchpilot
+        run: python -m mypy patchpilot bench
 
       # No API key, no network. Every LLM path is exercised through ScriptedLLM and every
       # GitHub path through recorded fixtures — a gate that needs a secret is a gate that
-      # gets bypassed.
+      # gets bypassed, and this one has to pass on a fork's pull request.
       - name: Tests
         run: python -m pytest -q -m "not network and not slow"
+
+      # Called out as its own step so a failure here is unmistakable in the checks list.
+      # These are the structural defences: no approval capability in the schema,
+      # unguessable data fences, and hidden characters stripped from anything posted.
+      - name: Prompt-injection suite
+        run: python -m pytest -q -m "not network" tests/test_injection.py
+
+      # The benchmark's corpus must be reproducible or it cannot detect its own
+      # regressions. This caught a real bug: candidate ordering depended on tree-sitter's
+      # capture iteration, so the same seed produced different mutations run to run.
+      - name: Benchmark determinism
+        run: |
+          python - <<'PY'
+          import random
+          from pathlib import Path
+          from bench.mutations import mutate
+
+          source = Path("patchpilot/pipeline/dedup.py").read_bytes()
+          keys = {mutate(source, "python", "x", rng=random.Random(7)).mutation.key for _ in range(20)}
+          assert len(keys) == 1, f"mutation selection is not deterministic: {keys}"
+          print("mutation selection deterministic across 20 runs")
+          PY
+
+      # Every seeded defect must land somewhere a comment can actually be posted.
+      # A case anchored outside the diff is unwinnable and would silently depress recall
+      # for a reason that has nothing to do with the reviewer.
+      - name: Benchmark answer keys are reachable
+        run: python -m pytest -q tests/test_bench.py tests/test_crossfile.py

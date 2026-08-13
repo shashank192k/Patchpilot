@@ -50,6 +50,13 @@ DEFAULT_REPOS: list[RepoSpec] = [
     RepoSpec("click", "https://github.com/pallets/click", "8.1.7", "python", "BSD-3-Clause"),
     RepoSpec("requests", "https://github.com/psf/requests", "v2.31.0", "python", "Apache-2.0"),
     RepoSpec("ky", "https://github.com/sindresorhus/ky", "v1.2.0", "typescript", "MIT"),
+    # Added for the cross-file population, which is much scarcer than single-node
+    # mutations: a case only exists where a call to a repo-local, non-variadic function
+    # passes exactly its required number of arguments. Three repos yielded nine.
+    RepoSpec("jinja", "https://github.com/pallets/jinja", "3.1.6", "python", "BSD-3-Clause"),
+    RepoSpec("httpx", "https://github.com/encode/httpx", "0.28.1", "python", "BSD-3-Clause"),
+    RepoSpec("got", "https://github.com/sindresorhus/got", "v15.1.0", "typescript", "MIT"),
+    RepoSpec("p-queue", "https://github.com/sindresorhus/p-queue", "v9.3.3", "typescript", "MIT"),
 ]
 
 
