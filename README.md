@@ -20,8 +20,13 @@ repository context did **not** improve detection recall (0.841 → 0.818, McNema
 What it changed was whether the reviewer's claims are true. The diff-only arm cited 3 code
 locations across the entire run and **all three were invented**; the context arm cited 80
 and 90% resolved against the symbol index. Both arms will tell you a change "breaks
-existing callers" — only one will tell you which, and be right. Details and the limits of
-that measurement are [below](#benchmark).
+existing callers" — only one will tell you which, and be right.
+
+A second, cross-file corpus was built specifically to give context a fair shot at
+detection. It hit the ceiling in both arms for a reason worth reading: a modification diff
+carries its own before-state, so almost any mechanically-seedable defect is visible without
+leaving the file. All three attempts and their limits are [below](#benchmark) — including
+the one that is still unbuilt.
 
 ---
 
@@ -225,6 +230,45 @@ builder, and it is the honest next step rather than a result being claimed here.
 `change_numeric_literal` at 0.40 in both arms is the other thing worth reading: a constant
 nudged from 100 to 101 is indistinguishable from an intentional tuning change without
 knowing what the constant means. Both arms are right to be unsure.
+
+### Attempt two: a cross-file corpus — and why it also failed to isolate context
+
+The obvious fix is a defect whose evidence lives in another file. `bench/crossfile.py`
+builds one: drop a required argument from a call to a repo-local function, verified
+against the callee's actual parameter list.
+
+| 42 cross-file cases, 7 repos | diff-only | context-aware |
+|---|---|---|
+| Recall | 41/42 = 0.976 | 42/42 = 1.000 |
+| Citations that resolve | 0/12 = 0.00 | 57/111 = 0.51 |
+
+Both arms are at the ceiling, and the reason is worth more than the number: **a
+modification diff contains its own before-state.**
+
+```diff
+-    rows = stream_decode_response_unicode(iterator, r)
++    rows = stream_decode_response_unicode(iterator)
+```
+
+The `-` line says there used to be a second argument. You do not need the callee's
+signature to notice something was removed — the diff already told you. So this operator
+does not isolate context either, and reporting 0.976 → 1.000 as a win would be dressing up
+a ceiling effect.
+
+Isolating context properly requires a changed line that does **not** carry its own
+before-state — an *added* call rather than a modified one, or an argument reordering where
+the count is unchanged and only the parameter list reveals the error. That is the third
+corpus, and it is not built here.
+
+The grounding gap replicates directionally (0% vs 51%), but the 51% is an undercount: the
+grounding check resolves citations against *reference* locations in the symbol index, and
+the natural citation for these cases is the callee's *definition*, which that set does not
+contain. Both the number and its flaw are reported rather than the flattering half.
+
+**Three attempts, three ceilings. The transferable lesson is that measuring what
+repository context adds is genuinely hard**, because most mechanically-seedable defects
+are visible in the diff by construction. That is not a result the project set out to find,
+and it is the most useful thing in this section.
 
 *(Reproduce with `python -m bench.cli run`; full output including per-case outcomes in
 `bench/runs/full/report.json`.)*
