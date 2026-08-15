@@ -209,6 +209,43 @@ class TestImportTokens:
         assert {"decimal", "Decimal"} <= tokens
 
 
+class TestFileEnumeration:
+    def test_gitignored_trees_are_not_indexed(self, repo: Path) -> None:
+        # Found by dogfooding: rglob picked up the benchmark's cloned corpora, so this
+        # project indexed 339 files instead of 40 and `requests`' symbols competed with
+        # its own in every lookup — making real symbols look ambiguous for no reason.
+        import subprocess
+
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+        (repo / ".gitignore").write_text("vendored_corpus/\n", encoding="utf-8")
+        corpus = repo / "vendored_corpus"
+        corpus.mkdir()
+        (corpus / "clash.py").write_text(
+            "def compute_fee(a, b, c):\n    return a\n" * 20, encoding="utf-8"
+        )
+
+        with build_index(repo) as index:
+            paths = {d.path for d in index.definitions_of("compute_fee")}
+            assert "lib/pricing.py" in paths
+            assert not any("vendored_corpus" in p for p in paths)
+
+    def test_untracked_new_files_are_still_indexed(self, repo: Path) -> None:
+        # A pull request is largely about files that are new, so "tracked only" would be
+        # exactly the wrong rule.
+        import subprocess
+
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+        (repo / "lib" / "brand_new.py").write_text(
+            "def freshly_added(x):\n    return x\n" * 20, encoding="utf-8"
+        )
+        with build_index(repo) as index:
+            assert index.definitions_of("freshly_added")
+
+    def test_non_git_directory_still_indexes(self, repo: Path) -> None:
+        with build_index(repo) as index:
+            assert index.definitions_of("compute_fee")
+
+
 class TestPersistence:
     def test_index_survives_a_round_trip_to_disk(self, repo: Path, tmp_path: Path) -> None:
         # The Action caches this file between runs, so it has to actually reopen.

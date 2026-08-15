@@ -43,7 +43,9 @@ def _finding(
     )
 
 
-def _bot_comment(comment_id: int, finding: Finding) -> ExistingComment:
+def _bot_comment(
+    comment_id: int, finding: Finding, author: str = "patchpilot-bot"
+) -> ExistingComment:
     return ExistingComment(
         comment_id=comment_id,
         node_id=f"node-{comment_id}",
@@ -51,6 +53,7 @@ def _bot_comment(comment_id: int, finding: Finding) -> ExistingComment:
         line=finding.start_line,
         body=render_comment_body(finding),
         is_minimized=False,
+        author=author,
     )
 
 
@@ -136,6 +139,67 @@ class TestReactionPolling:
         client.review_comments.append(_bot_comment(1, _finding()))
         client.reactions = {}
         assert poller.poll(REF).muted == []
+
+
+class TestImpersonation:
+    """Found by running PatchPilot on its own source.
+
+    The finding marker is visible in every comment PatchPilot posts, and on a public
+    repository anyone can comment. Without an authorship check, an outsider could post a
+    comment carrying the marker, thumbs-down their own comment, and write a rule into the
+    mute store — silencing the reviewer on exactly the patch they are submitting.
+    """
+
+    def _poller(self) -> tuple[FeedbackPoller, ReactingClient, SuppressionStore]:
+        client = ReactingClient()
+        client.reactions = {}
+        store = SuppressionStore("acme/widgets")
+        return FeedbackPoller(client, store), client, store  # type: ignore[arg-type]
+
+    def test_a_forged_bot_comment_cannot_mute(self) -> None:
+        poller, client, store = self._poller()
+        finding = _finding()
+        # Same marker, same shape, different author.
+        client.review_comments.append(_bot_comment(1, finding, author="random-outsider"))
+        client.reactions = {1: {"-1": 3}}
+
+        summary = poller.poll(REF)
+        assert summary.inspected == 0
+        assert summary.muted == []
+        assert store.is_suppressed(finding) is None
+
+    def test_a_genuine_bot_comment_still_mutes(self) -> None:
+        poller, client, store = self._poller()
+        finding = _finding()
+        client.review_comments.append(_bot_comment(1, finding, author="patchpilot-bot"))
+        client.reactions = {1: {"-1": 1}}
+
+        assert poller.poll(REF).muted
+        assert store.is_suppressed(finding) is not None
+
+    def test_unattributed_comment_is_not_trusted(self) -> None:
+        # Failing closed costs a feedback signal; failing open costs the mute store.
+        poller, client, store = self._poller()
+        finding = _finding()
+        client.review_comments.append(_bot_comment(1, finding, author=""))
+        client.reactions = {1: {"-1": 3}}
+
+        assert poller.poll(REF).muted == []
+        assert store.is_suppressed(finding) is None
+
+    def test_action_bot_login_is_trusted_when_identity_is_unresolvable(self) -> None:
+        # Inside an Action the installation token's /user lookup does not resolve, so the
+        # default bot logins are the fallback — otherwise the loop would never learn.
+        client = ReactingClient(login="")
+        client.reactions = {}
+        store = SuppressionStore("acme/widgets")
+        poller = FeedbackPoller(client, store)  # type: ignore[arg-type]
+        finding = _finding()
+        client.review_comments.append(_bot_comment(1, finding, author="github-actions[bot]"))
+        client.reactions = {1: {"-1": 1}}
+
+        assert poller.poll(REF).muted
+        assert store.is_suppressed(finding) is not None
 
 
 class TestCommands:

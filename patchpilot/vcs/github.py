@@ -95,6 +95,11 @@ class ExistingComment:
     line: int | None
     body: str
     is_minimized: bool
+    #: Login of whoever wrote it. Load-bearing for the feedback loop: the finding marker
+    #: is plainly visible in every comment PatchPilot posts, so on a public repository
+    #: anyone can write a comment that looks like ours. Authorship is the only thing that
+    #: distinguishes our own comment from an impersonation of it.
+    author: str = ""
 
 
 class GitHubClient:
@@ -232,9 +237,24 @@ class GitHubClient:
                 line=c.get("line"),
                 body=c.get("body") or "",
                 is_minimized=bool(c.get("is_minimized")),
+                author=str((c.get("user") or {}).get("login") or ""),
             )
             for c in self._paginate(url)
         ]
+
+    def authenticated_login(self) -> str:
+        """Who this token acts as. Empty when the identity cannot be established.
+
+        Used to decide which comments PatchPilot may trust as its own. Inside an Action
+        the token is the `github-actions[bot]` installation token, whose `/user` lookup
+        does not resolve — so callers must treat an empty result as "trust nothing" and
+        fall back to an explicitly configured login rather than trusting everything.
+        """
+        try:
+            data = self._request("GET", f"{API_ROOT}/user").json()
+        except GitHubError:
+            return ""
+        return str(data.get("login") or "")
 
     def list_reactions(self, ref: PullRequestRef, comment_id: int) -> dict[str, int]:
         """Reaction counts on one review comment, by content name.
@@ -266,6 +286,7 @@ class GitHubClient:
                 line=None,
                 body=c.get("body") or "",
                 is_minimized=False,
+                author=str((c.get("user") or {}).get("login") or ""),
             )
             for c in self._paginate(url)
         ]

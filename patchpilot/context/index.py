@@ -26,6 +26,7 @@ symbol named `run` can be de-rated instead of asserted with false confidence.
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -404,6 +405,34 @@ def extract_import_tokens(parsed: ParsedFile) -> set[str]:
     return tokens
 
 
+def tracked_files(root: Path) -> list[Path] | None:
+    """Files git tracks, or `None` when this is not a git checkout.
+
+    Enumerating with `git ls-files` rather than `rglob` is what keeps the index to the
+    repository's *own* code. The static skip-list catches `node_modules` and friends, but
+    it cannot know about whatever a project has chosen to ignore — and the consequences
+    are not merely cosmetic. Indexing this project's own checkout with rglob picked up
+    the benchmark's cloned corpora: 339 files instead of 40, 37 seconds instead of 4, and
+    `requests`' symbols competing with the repository's own in every name lookup, which
+    silently makes real symbols look ambiguous and de-rates findings about them.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--cached", "--other", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+    # `--other --exclude-standard` also picks up new, not-yet-added files, which are
+    # exactly the ones a pull request is about.
+    return [root / line for line in result.stdout.splitlines() if line.strip()]
+
+
 def build_index(
     root: Path,
     *,
@@ -421,14 +450,21 @@ def build_index(
     indexed = 0
     skipped = 0
 
-    for path in sorted(root.rglob("*")):
+    candidates = tracked_files(root)
+    if candidates is None:
+        candidates = sorted(root.rglob("*"))
+
+    for path in candidates:
         if indexed >= max_files:
             log.warning("index.file_cap_reached", cap=max_files)
             break
         if not path.is_file():
             continue
 
-        relative = path.relative_to(root).as_posix()
+        try:
+            relative = path.relative_to(root).as_posix()
+        except ValueError:
+            continue
         if skip_reason(relative) is not None:
             continue
         language = language_for(relative)

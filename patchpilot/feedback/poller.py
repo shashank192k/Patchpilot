@@ -101,10 +101,45 @@ def finding_from_comment(body: str, path: str, line: int) -> Finding | None:
         return None
 
 
+#: Logins whose comments may be treated as PatchPilot's own when the token's identity
+#: cannot be resolved (which is the normal case for an Action installation token).
+DEFAULT_BOT_LOGINS = frozenset({"github-actions[bot]", "github-actions"})
+
+
 class FeedbackPoller:
-    def __init__(self, client: GitHubClient, store: SuppressionStore) -> None:
+    """Turns reactions on PatchPilot's own comments into suppression rules.
+
+    **Only its own comments.** The finding marker is plainly visible in every comment it
+    posts, and on a public repository anyone at all can leave a comment — so without an
+    authorship check an outsider could post a comment carrying the marker, react to it
+    themselves, and write a rule into the mute store. The damage is bounded (every rule
+    only makes the reviewer quieter, never louder or more permissive) but silencing a
+    reviewer is precisely what an attacker submitting a malicious patch would want.
+
+    This was found by running PatchPilot on its own source.
+    """
+
+    def __init__(
+        self,
+        client: GitHubClient,
+        store: SuppressionStore,
+        *,
+        bot_logins: frozenset[str] | None = None,
+    ) -> None:
         self.client = client
         self.store = store
+        resolved = client.authenticated_login()
+        self.trusted_logins = (
+            bot_logins if bot_logins is not None else DEFAULT_BOT_LOGINS | ({resolved} if resolved else set())
+        )
+
+    def _is_ours(self, comment: Any) -> bool:
+        author = getattr(comment, "author", "") or ""
+        if not author:
+            # An unattributed comment cannot be verified, so it is not trusted. Failing
+            # closed here costs a feedback signal; failing open costs the mute store.
+            return False
+        return author in self.trusted_logins
 
     def poll(self, ref: PullRequestRef) -> FeedbackSummary:
         summary = FeedbackSummary()
@@ -112,6 +147,14 @@ class FeedbackPoller:
         for comment in self.client.list_review_comments(ref):
             if not _FINDING_MARKER.search(comment.body):
                 continue  # not ours
+            if not self._is_ours(comment):
+                # Carries our marker but was written by someone else: an impersonation.
+                log.warning(
+                    "feedback.impersonated_comment",
+                    comment=comment.comment_id,
+                    author=comment.author or "(unknown)",
+                )
+                continue
             summary.inspected += 1
 
             reactions = self._reactions(ref, comment.comment_id)

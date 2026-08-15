@@ -309,6 +309,28 @@ established.
 
 ---
 
+## Dogfooding
+
+PatchPilot reviews its own pull requests. Two things came out of pointing it at its own
+source that no test had found:
+
+**A real security weakness in the feedback loop.** The finding marker is visible in every
+comment PatchPilot posts, and on a public repository anyone can comment — so an outsider
+could post a comment carrying the marker, thumbs-down their own comment, and write a rule
+into the mute store, silencing the reviewer on exactly the patch they were submitting. The
+poller now verifies authorship and refuses to trust an unattributed comment. Fixed in
+`feedback/poller.py`, with the attack as a test.
+
+**The index was reading files that were not the project.** `rglob` walked the benchmark's
+cloned corpora, so a review of this repository indexed 339 files instead of 50 and put
+`requests`' symbols into competition with its own in every name lookup — quietly making
+real symbols look ambiguous and de-rating findings about them. Enumeration now goes
+through `git ls-files --cached --other --exclude-standard`, which respects `.gitignore`
+and still includes new untracked files. 37s → 2.3s.
+
+Of the three findings that run produced, one was the security issue above and two were
+false positives — roughly the precision the benchmark predicts.
+
 ## Known limits
 
 **Symbol resolution is name-based, not semantic.** Real resolution means import graphs,

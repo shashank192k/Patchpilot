@@ -22,6 +22,8 @@ from patchpilot.vcs.github import (
 
 @dataclass
 class FakeGitHubClient:
+    #: Login this fake token acts as, mirroring GitHubClient.authenticated_login().
+    login: str = "patchpilot-bot"
     #: line numbers GitHub will accept, per path. Anything else raises 422 like the real API.
     valid_lines: dict[str, set[int]] = field(default_factory=dict)
     review_comments: list[ExistingComment] = field(default_factory=list)
@@ -35,6 +37,9 @@ class FakeGitHubClient:
     def _allocate(self) -> int:
         self._next_id += 1
         return self._next_id
+
+    def authenticated_login(self) -> str:
+        return self.login
 
     # --- reads ---------------------------------------------------------------
 
@@ -76,6 +81,7 @@ class FakeGitHubClient:
                     line=comment.line,
                     body=comment.body,
                     is_minimized=False,
+                    author=self.login,
                 )
             )
         return {"id": review_id}
