@@ -324,6 +324,18 @@ class SymbolIndex:
             params.extend(family)
         return int(self.conn.execute(query, params).fetchone()[0])
 
+    def imports_name(self, path: str, name: str) -> bool:
+        """Does this file actually import `name`?
+
+        Stronger than "references it": a method call `self.handle(x)` records a reference
+        to `handle`, but `handle` is not in scope as a bare name. Anything generating code
+        into a file needs the stricter question.
+        """
+        row = self.conn.execute(
+            "SELECT 1 FROM file_tokens WHERE path = ? AND token = ? LIMIT 1", (path, name)
+        ).fetchone()
+        return row is not None
+
     def _import_support(
         self, name: str, defining_path: str | None, candidate_paths: set[str]
     ) -> set[str]:

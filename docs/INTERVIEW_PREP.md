@@ -3,9 +3,11 @@
 **58 questions with answers.** Grouped by what an interviewer is actually probing.
 
 Every number here is real and reproducible from `bench/runs/`. The single most important
-thing to internalise: **the headline result of this project is a null result, and knowing
-why that is a strength rather than a weakness is what separates you from a candidate who
-built the same thing and claimed +20pp.**
+thing to internalise: **it took four benchmark designs to measure the project's central
+claim honestly — three produced ceilings, and one of those ceilings was my own scorer
+crediting comments that were near the right line but about something else entirely.**
+Being able to narrate that, with the statistics, is what separates you from a candidate
+who built the same thing and reported the first number they got.
 
 ---
 
@@ -53,15 +55,18 @@ arms identical except for whether a context bundle was passed.
 
 Context did not improve detection. It improved grounding, dramatically.
 
-**Q2. The design doc predicted "+21pp recall". You got nothing. Isn't that a failed project?**
+**Q2. The design doc predicted "+21pp recall". Your first benchmark got nothing. Isn't that a failed project?**
 
 The project's goal was to find out, not to confirm. Reporting +21pp because a document said
 so would be the failure.
 
-And the null result is informative: it tells me the *bug population* I seeded is one where
-context cannot help, which is a fact about mutation testing, not about the reviewer. Also,
-at n=44 the 95% interval is roughly ±12 points — so even if there were a small real effect,
-this experiment could not have detected it. I'd need several hundred cases.
+And the null result was informative rather than final. It told me the *bug population* I
+seeded was one where context cannot help — a fact about mutation testing, not about the
+reviewer. That diagnosis is what led to the corpus that eventually did show the effect:
+**+56pp, p = 0.0039.**
+
+I'd also note that at n=44 the 95% interval is roughly ±12 points, so a small real effect
+would have been undetectable there regardless.
 
 **Q3. Why did recall not move?**
 
@@ -73,18 +78,22 @@ The per-operator table shows it precisely: every self-contained operator —
 near 1.00 in **both** arms. The only classes that moved were the two needing evidence
 outside the changed lines, and at n=3 and n=4 those are anecdotes.
 
-**Q4. So how would you measure context's value on detection properly?**
+**Q4. So how would you measure context's value on detection properly? Did you?**
 
-You need a defect whose changed line does not carry its own before-state.
+Yes — on the fourth attempt, and the three failures are the interesting part.
 
-I tried once and failed instructively. I built a cross-file corpus: drop a required argument
-from a call to a repo-local function. Both arms hit the ceiling — 41/42 and 42/42 — because
-a *modification* diff shows both sides. The minus line already says an argument was removed;
-you never need the callee's signature to notice.
+You need a defect whose changed line does not carry its own before-state. My cross-file
+corpus dropped an argument from an existing call, which *sounded* cross-file — but a
+modification diff shows both sides, so the minus line already announced the removal. Both
+arms hit the ceiling.
 
-The correct design is an **added** call rather than a modified one, so there is no before
-line, or an argument *reorder* where the count is unchanged and only the parameter list
-reveals the error. That corpus isn't built, and I say so.
+The corpus that works appends a **new** helper calling a repo function with too few
+arguments. Every line is an addition; there is no previous version to compare against, so
+the only way to know it breaks is to read the callee's signature in another file.
+
+That gave: **diff-only 2/16, context 11/16, nine discordant pairs all one way,
+McNemar p = 0.0039.** Plus 56 percentage points, significant despite n=16 because the
+discordance is completely one-sided.
 
 **Q5. What is "grounding" and why did you measure it separately?**
 
@@ -131,9 +140,13 @@ assert the code is defect-free, which nobody established.
 So I report what I can defend: findings per clean diff (0.70 vs 0.73) and the share of clean
 diffs left completely alone (18/30 vs 16/30).
 
-**Q10. If context doesn't improve recall, why keep it? It costs 1.6× the money and 1.6× the latency.**
+**Q10. On your first benchmark context didn't improve recall but cost 1.6× the money and latency. Why keep it?**
 
-Three reasons, and I'd want them weighed rather than asserted.
+Because that benchmark was measuring the wrong population, which I established rather than
+assumed. On defects where the evidence genuinely lives outside the changed file, context
+takes recall from 0.125 to 0.688.
+
+But even taking the first result at face value, there were three reasons.
 
 First, grounding — a reviewer that cites real call sites is *actionable*; one that invents
 them actively costs trust.

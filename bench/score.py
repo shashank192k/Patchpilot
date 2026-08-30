@@ -70,6 +70,9 @@ class CaseOutcome:
     detected: bool = False
     #: Findings posted on a clean case. Every one is a candidate false positive.
     findings: int = 0
+    #: Findings that landed on the right line but described a different problem. Reported
+    #: so the gap between positional and subject-matched scoring stays visible.
+    near_misses: int = 0
     #: For seeded cases with callers: did the finding cite a real location?
     citations_total: int = 0
     citations_resolvable: int = 0
@@ -91,8 +94,8 @@ class ArmResult:
         return {cid for cid, o in self.outcomes.items() if o.detected}
 
 
-def finding_hits(finding: Finding, case: Case) -> bool:
-    """Does this finding land on the seeded defect?"""
+def finding_is_near(finding: Finding, case: Case) -> bool:
+    """Positional match only: does the finding's span reach the seeded line?"""
     mutation = case.mutation
     if mutation is None:
         return False
@@ -105,6 +108,34 @@ def finding_hits(finding: Finding, case: Case) -> bool:
     )
 
 
+def finding_is_about(finding: Finding, case: Case) -> bool:
+    """Does the finding actually describe THIS defect?
+
+    Position alone over-credits badly, and assuming otherwise inflated every recall number
+    in this project before it was caught. On the added-call corpus the diff-only arm scored
+    16/16 while saying "added with unclear purpose", "does not check for None input values"
+    and — incorrectly — "calls an undefined function". Not one of those is the seeded
+    missing-argument defect, but every one of them landed on the right line.
+
+    So a hit requires the finding to mention something from the operator's own vocabulary.
+    Matching is generous within a class (any single keyword suffices, and paraphrase is
+    fine) and strict across classes. An operator with no keywords falls back to positional
+    matching rather than scoring zero.
+    """
+    mutation = case.mutation
+    if mutation is None:
+        return False
+    if not mutation.hit_keywords:
+        return True
+    haystack = f"{finding.claim} {finding.rationale}".lower()
+    return any(keyword.lower() in haystack for keyword in mutation.hit_keywords)
+
+
+def finding_hits(finding: Finding, case: Case) -> bool:
+    """Does this finding detect the seeded defect? Position AND subject must both match."""
+    return finding_is_near(finding, case) and finding_is_about(finding, case)
+
+
 def score_case(case: Case, findings: list[Finding], known_locations: set[str]) -> CaseOutcome:
     outcome = CaseOutcome(
         case_id=case.case_id,
@@ -113,6 +144,9 @@ def score_case(case: Case, findings: list[Finding], known_locations: set[str]) -
     )
     if case.is_seeded:
         outcome.detected = any(finding_hits(f, case) for f in findings)
+        outcome.near_misses = sum(
+            1 for f in findings if finding_is_near(f, case) and not finding_is_about(f, case)
+        )
         for finding in findings:
             if not finding_hits(finding, case):
                 continue

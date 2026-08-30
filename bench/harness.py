@@ -34,6 +34,9 @@ from patchpilot.vcs.diff import DiffParseError, parse_diff
 
 log = get_logger(__name__)
 
+#: Below this share of usable cases the run is refused rather than reported.
+MIN_USABLE_FRACTION = 0.5
+
 
 @dataclass
 class ArmConfig:
@@ -45,10 +48,26 @@ class ArmConfig:
     max_comments: int = 10
 
 
+class BenchmarkUnusable(RuntimeError):
+    """Too many cases failed for the numbers to mean anything.
+
+    Raised rather than returned. A benchmark that prints "recall 0.000" when the API key
+    expired is worse than one that crashes: the number looks like a finding about the
+    reviewer, and it is a finding about the credentials. This was not hypothetical — a
+    run reported 0/16 in both arms because the provider key had expired four days
+    earlier, and every call 401'd.
+    """
+
+
 @dataclass
 class RunStats:
     cases: int = 0
+    #: Cases that raised out of `_run_case`.
     errors: int = 0
+    #: Cases that completed but whose passes ALL failed — an expired key, an exhausted
+    #: quota. Counted separately because these do not raise and so were previously
+    #: invisible in the run summary.
+    failed_cases: int = 0
     llm_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -56,12 +75,21 @@ class RunStats:
     seconds: float = 0.0
     per_case_seconds: list[float] = field(default_factory=list)
 
+    @property
+    def usable_fraction(self) -> float:
+        """Share of cases that produced a real answer rather than an error."""
+        if self.cases == 0:
+            return 0.0
+        return (self.cases - self.errors - self.failed_cases) / self.cases
+
     def to_dict(self) -> dict[str, object]:
         ordered = sorted(self.per_case_seconds)
         median = ordered[len(ordered) // 2] if ordered else 0.0
         return {
             "cases": self.cases,
             "errors": self.errors,
+            "failed_cases": self.failed_cases,
+            "usable_fraction": round(self.usable_fraction, 4),
             "llm_calls": self.llm_calls,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
@@ -178,6 +206,8 @@ class Harness:
                 )
                 log.warning("bench.case_failed", case=case.case_id, error=str(exc)[:160])
 
+            if outcome.error:
+                stats.failed_cases += 1
             arm.add(outcome)
             stats.cases += 1
             stats.per_case_seconds.append(time.monotonic() - case_started)
@@ -191,6 +221,13 @@ class Harness:
                 )
 
         stats.seconds = time.monotonic() - started
+        if stats.usable_fraction < MIN_USABLE_FRACTION:
+            raise BenchmarkUnusable(
+                f"arm {config.name!r}: only {stats.usable_fraction:.0%} of {stats.cases} cases "
+                f"produced an answer ({stats.errors} raised, {stats.failed_cases} had every "
+                f"pass fail). Refusing to report — this measures the provider, not the "
+                f"reviewer. Check API keys and quotas."
+            )
         snapshot = router.usage.snapshot()
         stats.llm_calls = int(snapshot["calls"])
         stats.prompt_tokens = int(snapshot["prompt_tokens"])

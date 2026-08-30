@@ -16,6 +16,8 @@ from bench.score import (
     CaseOutcome,
     compare_arms,
     finding_hits,
+    finding_is_about,
+    finding_is_near,
     mcnemar,
     precision_summary,
     recall_by_operator,
@@ -182,14 +184,18 @@ def _finding(path: str, start: int, end: int | None = None, citations: list[str]
         category=Category.CORRECTNESS,
         severity=Severity.HIGH,
         confidence=0.8,
-        claim="Something is wrong here.",
-        rationale="Because of a reason that is long enough.",
+        claim="The comparison boundary was widened, changing behaviour at the edge case.",
+        rationale="An off-by-one at the threshold: the condition now admits an equal value.",
         citations=citations or [],
     )
 
 
 def _seeded_case(line: int = 10) -> Case:
-    result = mutate(PY.encode(), "python", "lib/pricing.py", rng=random.Random(1))
+    # Pinned to one operator so the expected keywords are known to the test rather than
+    # depending on which mutation the seed happened to choose.
+    candidates = candidates_for(PY.encode(), "python", ["flip_comparison_boundary"])
+    assert candidates
+    result = apply_candidate(PY.encode(), candidates[0], "lib/pricing.py")
     assert result is not None
     mutation = result.mutation
     object.__setattr__(mutation, "line", line)
@@ -344,3 +350,83 @@ class TestSummaries:
 
     def test_precision_summary_with_no_clean_cases(self) -> None:
         assert precision_summary(ArmResult("x"), set()) == {"n": 0}
+
+
+class TestUnusableRunGuard:
+    """A benchmark must refuse to report when it measured the provider, not the reviewer.
+
+    Real incident: a run reported 0/16 recall in BOTH arms because the Mistral key had
+    expired four days earlier and every call returned 401. Nothing raised, the report was
+    written, and the number looked like a finding about the reviewer.
+    """
+
+    def _stats(self, cases: int, errors: int, failed: int):
+        from bench.harness import RunStats
+
+        stats = RunStats(cases=cases, errors=errors, failed_cases=failed)
+        return stats
+
+    def test_usable_fraction_counts_silent_failures(self) -> None:
+        # Cases whose passes all failed do not raise, so they were previously invisible.
+        assert self._stats(10, 0, 10).usable_fraction == 0.0
+        assert self._stats(10, 0, 5).usable_fraction == 0.5
+        assert self._stats(10, 1, 1).usable_fraction == 0.8
+        assert self._stats(0, 0, 0).usable_fraction == 0.0
+
+    def test_threshold_is_below_a_half(self) -> None:
+        from bench.harness import MIN_USABLE_FRACTION
+
+        assert 0.0 < MIN_USABLE_FRACTION <= 0.5
+
+    def test_stats_dict_exposes_the_failure_shape(self) -> None:
+        payload = self._stats(10, 2, 3).to_dict()
+        assert payload["failed_cases"] == 3
+        assert payload["usable_fraction"] == 0.5
+
+
+class TestSubjectMatching:
+    """A finding must describe the defect, not merely land near it.
+
+    Real incident: on the added-call corpus the diff-only arm scored 16/16 while saying
+    "added with unclear purpose", "does not check for None input values", and — wrongly —
+    "calls an undefined function". None of those is the seeded missing-argument defect, but
+    each landed on the right line, so purely positional scoring credited every one.
+    """
+
+    def test_right_line_wrong_subject_is_not_a_hit(self) -> None:
+        case = _seeded_case(10)
+        off_topic = _finding("lib/pricing.py", 10)
+        off_topic.claim = "This new function is added with unclear purpose."
+        off_topic.rationale = "It is not obviously related to the surrounding code."
+        assert finding_is_near(off_topic, case) is True
+        assert finding_is_about(off_topic, case) is False
+        assert finding_hits(off_topic, case) is False
+
+    def test_right_subject_in_the_reviewer_own_words_still_hits(self) -> None:
+        # Matching is generous within a class: paraphrase must score.
+        case = _seeded_case(10)
+        paraphrased = _finding("lib/pricing.py", 10)
+        paraphrased.claim = "Flipping this to >= changes what happens at the boundary."
+        paraphrased.rationale = "An equal value now takes the other branch."
+        assert finding_hits(paraphrased, case) is True
+
+    def test_near_misses_are_counted_not_discarded(self) -> None:
+        # The gap between positional and subject-matched scoring stays visible.
+        case = _seeded_case(10)
+        off_topic = _finding("lib/pricing.py", 10)
+        off_topic.claim = "This function lacks a docstring entirely."
+        off_topic.rationale = "Documentation would help future readers of this module."
+        outcome = score_case(case, [off_topic], set())
+        assert outcome.detected is False
+        assert outcome.near_misses == 1
+
+    def test_operator_without_keywords_falls_back_to_position(self) -> None:
+        # Better than scoring zero for an operator nobody wrote keywords for.
+        from dataclasses import replace
+
+        case = _seeded_case(10)
+        assert case.mutation is not None
+        case.mutation = replace(case.mutation, hit_keywords=())
+        anything = _finding("lib/pricing.py", 10)
+        anything.claim = "Completely unrelated observation about this line."
+        assert finding_hits(anything, case) is True

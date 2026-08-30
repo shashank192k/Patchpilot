@@ -1,19 +1,19 @@
-.venv/
-__pycache__/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-.coverage
-htmlcov/
-
-.env
-*.local
 
 # derived indexes and run artifacts — rebuildable, never committed
+*.egg-info/
+*.faiss
+*.local
+*.sqlite
+.coverage
+.env
+.mypy_cache/
 .patchpilot/
+.pytest_cache/
+.ruff_cache/
+.scratch/
+.venv/
+__pycache__/
+artifacts/
 bench/repos/
 bench/runs/
-artifacts/
-*.sqlite
-*.faiss
+htmlcov/

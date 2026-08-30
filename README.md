@@ -22,11 +22,12 @@ locations across the entire run and **all three were invented**; the context arm
 and 90% resolved against the symbol index. Both arms will tell you a change "breaks
 existing callers" — only one will tell you which, and be right.
 
-A second, cross-file corpus was built specifically to give context a fair shot at
-detection. It hit the ceiling in both arms for a reason worth reading: a modification diff
-carries its own before-state, so almost any mechanically-seedable defect is visible without
-leaving the file. All three attempts and their limits are [below](#benchmark) — including
-the one that is still unbuilt.
+**A fourth corpus finally isolated it.** Three earlier attempts hit ceilings — because
+single-node mutations are locally visible, because a modification diff carries its own
+before-state, and because the scorer credited any comment landing near the right line
+regardless of what it said. On defects that are pure *additions*, scored by subject rather
+than position: **diff-only 2/16, context 11/16, +56pp, McNemar p = 0.0039.** All four
+attempts and their limits are [below](#benchmark).
 
 ---
 
@@ -272,6 +273,69 @@ and it is the most useful thing in this section.
 
 *(Reproduce with `python -m bench.cli run`; full output including per-case outcomes in
 `bench/runs/full/report.json`.)*
+
+### Attempt three: the scorer was the problem
+
+The added-call corpus (`bench/addedcall.py`) appends a *new* helper whose single call is
+missing a required argument:
+
+```diff
++def apply_iter_slices(value):
++    return iter_slices(value)
+```
+
+Every line is an addition. There is no previous version to compare against, so the only way
+to know it raises `TypeError` is to read `iter_slices`' signature in another file.
+
+The first run of it scored **16/16 in both arms** — a fourth ceiling. Inspecting what the
+diff-only arm actually *said* explained why:
+
+> "added with unclear purpose" · "does not check for None input values" ·
+> "calls an undefined function `request`" *(which is false — it is imported)*
+
+**Not one of those is the seeded defect.** They scored because `finding_hits` was purely
+positional: any comment within three lines of the answer counted. The ceiling was an
+artifact of the scorer, and the same flaw inflates the numbers in the two tables above.
+
+A hit now requires the finding to be *about* the defect — its claim must use the operator's
+own vocabulary — as well as near it. Near-misses are counted separately rather than
+discarded, so the gap between the two scorings stays visible.
+
+### Attempt four: the result
+
+| 16 added-call cases, 7 repos | diff-only | context-aware |
+|---|---|---|
+| **Recall** | **2/16 = 0.125** [0.035, 0.360] | **11/16 = 0.688** [0.444, 0.858] |
+| Discordant pairs | 0 | **9** |
+| **McNemar** | **p = 0.0039 — significant** | |
+
+**+56 percentage points.** Nine cases the context arm caught and the diff-only arm missed;
+zero the other way. This is the result the project set out to measure, and it took four
+corpora and a scorer rewrite to get an honest version of it.
+
+A representative hit, citing the real definition:
+
+> **API contract** — the new helper "has a different signature than the function it wraps,
+> `_get_windows_console_stream`" — cites `src/click/_winconsole.py:263`
+
+**Caveats, because they matter.** Subject matching is lexical, not semantic: one finding
+matched on the generic word "parameter" while actually discussing null-handling, so some
+credit is still generous. That imperfection applies **equally to both arms**, and diff-only
+still reached only 2/16 — so the paired comparison holds even though the absolute rates are
+soft. The model is `llama-3.3-70b` rather than `mistral-small` because the Mistral key
+expired mid-project; both arms use the same model, so the ablation is unaffected, but these
+rates are not comparable to the tables above.
+
+### What four attempts taught
+
+**Measuring what repository context adds is genuinely hard**, and three of the four failures
+were failures of *experimental design*, not of the system:
+
+1. Single-node mutations are visible in the diff by construction.
+2. A modification diff carries its own before-state.
+3. Positional scoring credits any comment that lands nearby.
+
+Only after removing all three does the effect become visible — and then it is large.
 
 ### How it is measured
 

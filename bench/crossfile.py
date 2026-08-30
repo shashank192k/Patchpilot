@@ -31,7 +31,7 @@ from pathlib import Path
 from tree_sitter import Node
 
 from bench.corpus import Case, RepoSpec, make_diff, source_files
-from bench.mutations import Mutation
+from bench.mutations import Mutation, keywords_for
 from patchpilot.context.index import SymbolIndex
 from patchpilot.context.parser import get_parser, parse_file, run_query
 from patchpilot.logging import get_logger
@@ -279,6 +279,7 @@ def build_cross_file_cases(
                         line=line,
                         original=f"{callee}(... {len(arguments)} args)",
                         mutated=f"{callee}(... {len(arguments) - 1} args)",
+                        hit_keywords=keywords_for("drop_required_call_argument"),
                         description=(
                             f"a required argument was dropped from a call to `{callee}`, "
                             f"defined at {definition.path}:{definition.start_line} with "

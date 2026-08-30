@@ -42,6 +42,9 @@ class Mutation:
     mutated: str
     #: What a reviewer would have to notice. Used for manual audit, never shown to a model.
     description: str
+    #: Words a finding must contain to count as detecting THIS defect rather than merely
+    #: landing near it. See `bench.score.finding_hits`.
+    hit_keywords: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -495,6 +498,55 @@ def weaken_loop_bound(source: bytes, language: str) -> list[Candidate]:
     return out
 
 
+#: What a finding must say to count as detecting each operator's defect.
+#:
+#: Position alone is not enough, and assuming otherwise inflated every recall number in
+#: this project. On the added-call corpus the diff-only arm scored 16/16 while saying
+#: things like "added with unclear purpose" and "does not check for None input values" —
+#: not one of which is the seeded missing-argument defect. Any comment within the line
+#: tolerance counted, so the arm was credited for noticing that *something* was there.
+#:
+#: Matching is deliberately generous within a class (any one keyword suffices) and strict
+#: across classes, so a reviewer that describes the right defect in its own words still
+#: scores, while one that changes the subject does not.
+HIT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "flip_comparison_boundary": (
+        "boundary", "comparison", "off-by-one", "off by one", "edge case", "inclusive",
+        "exclusive", "equal", ">=", "<=", "condition",
+    ),
+    "invert_equality": ("equality", "inverted", "opposite", "negat", "!=", "==", "condition"),
+    "swap_boolean_operator": ("boolean", "logical", " and ", " or ", "&&", "||", "condition"),
+    "swap_arithmetic_operator": (
+        "arithmetic", "operator", "subtract", "add", "multipl", "divi", "sign", "calculation",
+    ),
+    "remove_guard_clause": (
+        "guard", "check", "validation", "removed", "deleted", "no longer", "raise", "early return",
+    ),
+    "remove_none_check": ("none", "null", "check", "removed", "deleted", "missing", "attributeerror"),
+    "drop_await": ("await", "async", "promise", "coroutine", "unresolved", "pending"),
+    "remove_parameter_default": (
+        "default", "argument", "parameter", "signature", "caller", "required", "typeerror",
+    ),
+    "widen_exception_handler": ("exception", "except", "broad", "swallow", "catch", "mask"),
+    "change_numeric_literal": ("constant", "value", "literal", "magic number", "changed", "threshold"),
+    "invert_boolean_literal": ("true", "false", "boolean", "inverted", "return value", "opposite"),
+    "off_by_one_slice": ("slice", "index", "off-by-one", "off by one", "skip", "element", "range"),
+    "weaken_loop_bound": ("loop", "bound", "off-by-one", "off by one", "last element", "skip", "length"),
+    "drop_required_call_argument": (
+        "argument", "parameter", "signature", "arity", "too few", "missing", "typeerror",
+        "requires", "expects", "removed",
+    ),
+    "added_call_missing_argument": (
+        "argument", "parameter", "signature", "arity", "too few", "missing", "typeerror",
+        "requires", "expects",
+    ),
+}
+
+
+def keywords_for(operator: str) -> tuple[str, ...]:
+    return HIT_KEYWORDS.get(operator, ())
+
+
 OPERATOR_NAMES = sorted(_OPERATORS)
 
 
@@ -536,6 +588,7 @@ def apply_candidate(source: bytes, candidate: Candidate, path: str) -> MutationR
             original=source[start:end].decode("utf-8", errors="replace")[:200],
             mutated=replacement[:200],
             description=description,
+            hit_keywords=keywords_for(name),
         ),
     )
 

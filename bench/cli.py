@@ -78,7 +78,12 @@ def run(
     if corpus.unselected_operators:
         console.print(f"  [dim]available but not selected: {corpus.unselected_operators}[/]")
 
-    harness = Harness([model], BENCH_PASSES, min_interval_s=settings.min_request_interval_s)
+    # The configured fallback chain matters more here than anywhere else: a benchmark
+    # is hundreds of sequential calls on a free tier, and a single provider running out
+    # of quota part-way through would otherwise silently turn the rest of the run into
+    # zeros. Both arms share the identical chain, so the ablation is unaffected.
+    chain = [model] + [m for m in settings.model_chain if m != model]
+    harness = Harness(chain, BENCH_PASSES, min_interval_s=settings.min_request_interval_s)
     configs = []
     if arms in {"both", "diff_only"}:
         configs.append(ArmConfig(name="diff_only", context=False))
@@ -196,6 +201,12 @@ def crossfile(
     out: Annotated[Path, typer.Option()] = Path("bench/runs/crossfile"),
     per_repo: Annotated[int, typer.Option(help="Cross-file cases per repository")] = 12,
     model: Annotated[str, typer.Option()] = "mistral:mistral-small-latest",
+    population: Annotated[
+        str,
+        typer.Option(
+            help="'dropped_argument' (modification diff) or 'added_call' (pure addition)"
+        ),
+    ] = "dropped_argument",
 ) -> None:
     """The ablation the single-node corpus structurally could not run.
 
@@ -206,9 +217,15 @@ def crossfile(
     """
     import random
 
+    from bench.addedcall import build_added_call_cases
     from bench.corpus import clone
     from bench.crossfile import build_cross_file_cases
     from patchpilot.context.index import build_index
+
+    builders = {"dropped_argument": build_cross_file_cases, "added_call": build_added_call_cases}
+    if population not in builders:
+        raise typer.BadParameter(f"unknown population {population!r}; known: {sorted(builders)}")
+    build_cases = builders[population]
 
     settings = get_settings()
     configure(level=settings.log_level, json_output=settings.log_json)
@@ -216,7 +233,7 @@ def crossfile(
 
     rng = random.Random(20260809)
     corpus = Corpus()
-    console.print("[bold]Building cross-file corpus[/]")
+    console.print(f"[bold]Building cross-file corpus[/] (population: {population})")
     for spec in DEFAULT_REPOS:
         try:
             root = clone(spec, workdir)
@@ -224,7 +241,7 @@ def crossfile(
             console.print(f"  [yellow]{spec.name}: clone failed ({str(exc)[:80]})[/]")
             continue
         index = build_index(root)
-        cases = build_cross_file_cases(spec, root, index, target=per_repo, rng=rng)
+        cases = build_cases(spec, root, index, target=per_repo, rng=rng)
         corpus.cases.extend(cases)
         console.print(f"  {spec.name:10s} {len(cases):>3} cases")
 
@@ -236,7 +253,12 @@ def crossfile(
     save_corpus(corpus, out / "corpus.json")
     console.print(f"  [bold]{len(corpus.cases)} cases total[/]")
 
-    harness = Harness([model], BENCH_PASSES, min_interval_s=settings.min_request_interval_s)
+    # The configured fallback chain matters more here than anywhere else: a benchmark
+    # is hundreds of sequential calls on a free tier, and a single provider running out
+    # of quota part-way through would otherwise silently turn the rest of the run into
+    # zeros. Both arms share the identical chain, so the ablation is unaffected.
+    chain = [model] + [m for m in settings.model_chain if m != model]
+    harness = Harness(chain, BENCH_PASSES, min_interval_s=settings.min_request_interval_s)
     results = {}
     stats = {}
     for config in (ArmConfig(name="diff_only", context=False), ArmConfig(name="context", context=True)):
@@ -258,7 +280,7 @@ def crossfile(
         for name, arm in results.items()
     }
     report: dict[str, Any] = {
-        "population": "cross_file_dropped_argument",
+        "population": population,
         "model": model,
         "passes": [spec.name for spec in BENCH_PASSES],
         "corpus": {"cases": len(corpus.cases), "repos": sorted({c.repo for c in corpus.cases})},
