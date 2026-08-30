@@ -354,6 +354,14 @@ in an Action, and that should have to be earned by a measurement rather than ass
 
 ---
 
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [Engineering report](docs/PROJECT_REPORT.md) | Full build history: architecture, tool choices, every measurement, and a log of all 19 defects found during development |
+| [Interview preparation](docs/INTERVIEW_PREP.md) | 58 questions and answers covering the result, the architecture, precision engineering, security and methodology |
+| [Résumé points](docs/RESUME_POINTS.md) | Measured bullets, with guidance on presenting the null result |
+
 ## Repository layout
 
 ```
